@@ -1,0 +1,43 @@
+# Datos crudos y procesados (demasiado grandes / se regeneran con los scripts)
+data/raw/
+data/processed/
+data/datos_crudos.csv
+data/cache_openmeteo/
+
+# Modelos grandes (RF y ET superan 100 MB)
+# XGBoost y LightGBM si estan incluidos por ser ligeros (~2 MB)
+models/modelo_altura_rf.pkl
+models/modelo_altura_et.pkl
+models/modelo_regional_rf.pkl
+models/modelo_regional_et.pkl
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Entornos virtuales
+.venv/
+venv/
+env/
+ENV/
+
+# LaTeX auxiliares
+docs/*.aux
+docs/*.log
+docs/*.out
+docs/*.toc
+docs/*.synctex.gz
+docs/*.fls
+docs/*.fdb_latexmk
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

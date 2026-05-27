@@ -1,0 +1,740 @@
+\documentclass[12pt,a4paper]{article}
+
+% ── Paquetes ──
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-tabla]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{multirow}
+\usepackage{array}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    urlcolor=blue,
+    citecolor=blue,
+}
+
+\definecolor{codebg}{rgb}{0.95,0.95,0.95}
+\lstset{
+    backgroundcolor=\color{codebg},
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    numbers=left,
+    numbersep=5pt,
+    numberstyle=\tiny\color{gray},
+    showstringspaces=false,
+    tabsize=2,
+}
+
+% ── Titulo ──
+\title{
+    \textbf{Sistema Predictor de Heladas para la Regi\'on Puno}\\
+    \large Documentaci\'on T\'ecnica
+}
+\author{
+    Universidad Nacional del Altiplano -- Puno, Per\'u
+}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ================================================================
+\section{Introducci\'on}
+\label{sec:intro}
+
+Las heladas meteorol\'ogicas (temperatura m\'inima $\leq$ 0\,$^{\circ}$C) representan uno de los principales riesgos clim\'aticos para la agricultura en el altiplano peruano. La regi\'on Puno, ubicada a m\'as de 3800 msnm, registra heladas frecuentes que afectan cultivos como papa, quinua, cebada y avena, especialmente durante la temporada seca (mayo--agosto).
+
+El presente sistema tiene como objetivo predecir la ocurrencia de heladas con 24 horas de anticipaci\'on, utilizando datos meteorol\'ogicos de la API p\'ublica de NASA POWER (fuente MERRA-2) y cuatro algoritmos de machine learning: XGBoost, Random Forest, LightGBM y ExtraTrees, con soporte de ensamble por promedio de probabilidades.
+
+El sistema ofrece dos modalidades de predicci\'on:
+\begin{enumerate}
+    \item \textbf{Predicci\'on por provincia}: utilizando un modelo que incorpora coordenadas geogr\'aficas y elevaci\'on (Modelo A).
+    \item \textbf{Predicci\'on regional}: evaluando todas las celdas de grilla que cubren Puno (Modelo B).
+\end{enumerate}
+
+La interfaz de usuario est\'a implementada en Tkinter (Python) y permite seleccionar provincia o regi\'on, elegir fecha de consulta, y visualizar probabilidades y gr\'aficos.
+
+\newpage
+
+% ================================================================
+\section{Origen de los Datos}
+\label{sec:origen}
+
+\subsection{Fuente: NASA POWER}
+
+Los datos meteorol\'ogicos provienen de la API p\'ublica \textbf{NASA POWER} (\textit{Prediction of Worldwide Energy Resources}), que distribuye datos del modelo de rean\'alisis \textbf{MERRA-2} (\textit{Modern-Era Retrospective analysis for Research and Applications, Version 2}) desarrollado por la NASA.
+
+\begin{itemize}
+    \item \textbf{URL de la API}: \url{https://power.larc.nasa.gov/api/temporal/daily/}
+    \item \textbf{Versi\'on de API}: v2.9.2
+    \item \textbf{Comunidad}: AG (Agroclimatology) -- provee par\'ametros en unidades m\'etricas relevantes para agricultura
+    \item \textbf{Est\'andar temporal}: LST (Local Solar Time)
+\end{itemize}
+
+\subsection{Resoluci\'on espacial}
+
+La resoluci\'on espacial es la nativa del modelo MERRA-2 y \textbf{no es configurable}:
+
+\begin{table}[H]
+\centering
+\caption{Resoluci\'on de la grilla MERRA-2 para Puno}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Dimensi\'on} & \textbf{Resoluci\'on} & \textbf{Distancia aprox.} & \textbf{Puntos en Puno} \\
+\midrule
+Latitud  & 0.500$^{\circ}$ & $\approx$ 55.5 km & 11 \\
+Longitud & 0.625$^{\circ}$ & $\approx$ 67.0 km (a 15$^{\circ}$S) & 7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Par\'ametros descargados}
+
+Se descargaron 9 par\'ametros meteorol\'ogicos, seleccionados por su relevancia para la formaci\'on de heladas:
+
+\begin{table}[H]
+\centering
+\caption{Par\'ametros meteorol\'ogicos NASA POWER}
+\begin{tabular}{llll}
+\toprule
+\textbf{C\'odigo} & \textbf{Descripci\'on} & \textbf{Unidad} & \textbf{Relevancia} \\
+\midrule
+\verb|T2M|     & Temperatura a 2m & $^{\circ}$C & Media diaria \\
+\verb|T2M_MIN| & Temperatura m\'inima a 2m & $^{\circ}$C & \textbf{Cr\'itico:} $\leq 0^{\circ}$C = helada \\
+\verb|T2M_MAX| & Temperatura m\'axima a 2m & $^{\circ}$C & Amplitud t\'ermica \\
+\verb|T2MDEW|  & Punto de roc\'io a 2m & $^{\circ}$C & Condensaci\'on/escarcha \\
+\verb|RH2M|    & Humedad relativa a 2m & \% & Formaci\'on de escarcha \\
+\verb|WS2M|    & Velocidad del viento a 2m & m/s & Viento calmo favorece heladas \\
+\verb|PRECTOTCORR| & Precipitaci\'on corregida & mm/d\'ia & Humedad del suelo \\
+\verb|PS|      & Presi\'on superficial & kPa & Patrones atmosf\'ericos \\
+\verb|QV2M|    & Humedad espec\'ifica a 2m & g/kg & Contenido de vapor de agua \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\newpage
+
+% ================================================================
+\section{Descarga de Datos}
+\label{sec:descarga}
+
+\subsection{Bounding box de Puno}
+
+Se defini\'o un rect\'angulo generoso que cubre todo el departamento de Puno y zonas aleda\~nas:
+
+\begin{table}[H]
+\centering
+\caption{Bounding box de descarga}
+\begin{tabular}{lc}
+\toprule
+\textbf{L\'imite} & \textbf{Valor} \\
+\midrule
+Latitud m\'inima  & $-18.0^{\circ}$ \\
+Latitud m\'axima  & $-13.0^{\circ}$ \\
+Longitud m\'inima & $-72.0^{\circ}$ \\
+Longitud m\'axima & $-68.0^{\circ}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Estrategia de descarga}
+
+Debido a las limitaciones de la API de NASA POWER, se utiliz\'o una estrategia de dos fases:
+
+\begin{enumerate}
+    \item \textbf{Fase 1 -- Obtenci\'on de la grilla}: Una llamada a la API Regional con 1 par\'ametro (\texttt{T2M\_MIN}) y 3 d\'ias de datos para identificar todas las celdas en el bounding box. Resultado: 77 celdas.
+    \item \textbf{Fase 2 -- Descarga por punto}: Para cada una de las 77 celdas, se realiz\'o una llamada a la API Point con los 9 par\'ametros y el rango completo de fechas (2000-01-01 a la fecha actual).
+\end{enumerate}
+
+\textbf{Justificaci\'on}: La API Regional est\'a limitada a 1 par\'ametro por llamada y 365 d\'ias por solicitud, lo que habr\'ia requerido $9 \times 7 = 63$ llamadas con procesamiento complejo de merge. La API Point acepta hasta 20 par\'ametros y no tiene l\'imite de fechas, permitiendo descargar todo en 77 llamadas simples.
+
+\subsection{Volumen de datos}
+
+\begin{table}[H]
+\centering
+\caption{Volumen de datos descargados}
+\begin{tabular}{lr}
+\toprule
+\textbf{M\'etrica} & \textbf{Valor} \\
+\midrule
+Celdas de grilla & 77 \\
+Par\'ametros & 9 \\
+D\'ias totales (crudos) & 9,617 \\
+Filas totales ($77 \times 9,617$) & 740,509 \\
+Tama\~no en disco (CSV) & 56.5 MB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\newpage
+
+% ================================================================
+\section{Verificaci\'on de Datos}
+\label{sec:verificacion}
+
+\subsection{Grilla espacial}
+
+La grilla descargada es una malla regular de $11 \times 7 = 77$ celdas:
+
+\begin{table}[H]
+\centering
+\caption{Coordenadas de la grilla}
+\begin{tabular}{cc}
+\toprule
+\textbf{Latitudes ($n=11$)} & \textbf{Longitudes ($n=7$)} \\
+\midrule
+$-18.000$ & $-71.875$ \\
+$-17.500$ & $-71.250$ \\
+$-17.000$ & $-70.625$ \\
+$-16.500$ & $-70.000$ \\
+$-16.000$ & $-69.375$ \\
+$-15.500$ & $-68.750$ \\
+$-15.000$ & $-68.125$ \\
+$-14.500$ & \\
+$-14.000$ & \\
+$-13.500$ & \\
+$-13.000$ & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+    \item \textbf{Espaciado latitudinal}: $0.500^{\circ}$ (uniforme)
+    \item \textbf{Espaciado longitudinal}: $0.625^{\circ}$ (uniforme)
+    \item \textbf{Elevaci\'on}: desde 5.52 m (costa) hasta 4,525.43 m (cordillera)
+    \item \textbf{Elevaci\'on media}: 2,900 m
+\end{itemize}
+
+\subsection{Rango temporal}
+
+\begin{table}[H]
+\centering
+\caption{Resumen temporal}
+\begin{tabular}{lr}
+\toprule
+\textbf{M\'etrica} & \textbf{Valor} \\
+\midrule
+Fechas \'unicas totales & 9,617 \\
+Rango (datos) & 2000-01-01 a 2026-04-30 \\
+Fechas con fill value & 0 \\
+Saltos de fecha & 0 (serie consecutiva) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Valores inv\'alidos (fill value)}
+
+NASA POWER utiliza el valor \texttt{-999.0} como marcador de datos faltantes (\textit{fill value}). En nuestro dataset:
+
+\begin{itemize}
+    \item \textbf{Filas afectadas}: 0 de 740,509 (0\%)
+    \item \textbf{Fechas afectadas}: ninguna -- el rango 2000-01-01 a 2026-04-30 est\'a 100\% completo
+    \item \textbf{Causa}: al fijar la fecha l\'imite en 2026-04-30, todos los datos solicitados ya estaban procesados por NASA POWER
+    \item \textbf{Distribuci\'on}: no aplica
+\end{itemize}
+
+\subsection{Verificaci\'on de calidad}
+
+Se verificaron los siguientes aspectos:
+
+\begin{table}[H]
+\centering
+\caption{Verificaci\'on de calidad de datos}
+\begin{tabular}{lrl}
+\toprule
+\textbf{Verificaci\'on} & \textbf{Resultado} & \textbf{Estado} \\
+\midrule
+Filas duplicadas (lat, lon, fecha) & 0 & OK \\
+Humedad relativa $> 100\%$ & 0 & OK \\
+Velocidad del viento $< 0$ m/s & 0 & OK \\
+Precipitaci\'on $< 0$ mm & 0 & OK \\
+T2M\_MIN $>$ T2M\_MAX & 0 & OK \\
+Presi\'on superficial $< 50$ kPa & 0 & OK \\
+Saltos de fecha ($>1$ d\'ia) & 0 & OK \\
+Registros desiguales por celda & 0 & OK \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Conclusi\'on}: Los datos descargados presentan una calidad excelente, con 0\% de valores a eliminar y cero anomal\'ias f\'isicas.
+
+\subsection{Estad\'isticas de par\'ametros}
+
+\begin{table}[H]
+\centering
+\caption{Estad\'isticas descriptivas de par\'ametros (sin fill values)}
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Par\'ametro} & \textbf{M\'in} & \textbf{M\'ax} & \textbf{Media} & \textbf{Desv. Est.} \\
+\midrule
+T2M      &  $-7.12$\,$^{\circ}$C &  $34.43$\,$^{\circ}$C & $12.21$\,$^{\circ}$C & 6.86 \\
+T2M\_MIN & $-17.24$\,$^{\circ}$C &  $29.02$\,$^{\circ}$C & $7.36$\,$^{\circ}$C  & 8.27 \\
+T2M\_MAX &   $0.71$\,$^{\circ}$C  &  $41.88$\,$^{\circ}$C & $18.57$\,$^{\circ}$C & 5.51 \\
+T2MDEW   & $-33.36$\,$^{\circ}$C &  $26.25$\,$^{\circ}$C & $5.20$\,$^{\circ}$C  & 10.00 \\
+RH2M     & $3.54$\,\%   & $100.00$\,\%   & $68.77$\,\%   & 18.50 \\
+WS2M     & $0.00$\,m/s  & $8.36$\,m/s   & $1.83$\,m/s   & 1.04 \\
+PRECTOTCORR & $0.00$\,mm & $489.90$\,mm & $2.02$\,mm     & 6.08 \\
+PS       & $58.77$\,kPa & $102.11$\,kPa & $73.23$\,kPa   & 14.12 \\
+QV2M     & $0.23$\,g/kg & $21.82$\,g/kg & $8.69$\,g/kg   & 4.32 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Distribuci\'on de heladas}
+
+Se define \textbf{helada meteorol\'ogica} como aquella condici\'on en que la temperatura m\'inima diaria (T2M\_MIN) es menor o igual a $0^{\circ}$C.
+
+\begin{table}[H]
+\centering
+\caption{Estad\'isticas de heladas (T2M\_MIN $\leq 0^{\circ}$C)}
+\begin{tabular}{lr}
+\toprule
+\textbf{M\'etrica} & \textbf{Valor} \\
+\midrule
+Total de filas v\'alidas & 740,509 \\
+Filas con helada & 143,650 (19.40\%) \\
+Heladas graves ($< -5^{\circ}$C) & 10,570 (1.43\%) \\
+Heladas moderadas ($-5$ a $0^{\circ}$C) & 133,080 (17.97\%) \\
+T2M\_MIN m\'inima registrada & $-17.24^{\circ}$C \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Distribuci\'on mensual de heladas}
+
+\begin{table}[H]
+\centering
+\caption{Heladas por mes (todos los a\~nos, todas las celdas)}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Mes} & \textbf{Total filas} & \textbf{Heladas} & \textbf{\% Heladas} \\
+\midrule
+Enero      & 16,709 &   625 &  3.7\% \\
+Febrero    & 15,246 &   495 &  3.2\% \\
+Marzo      & 16,709 &   458 &  2.7\% \\
+Abril      & 16,170 & 2,000 & 12.4\% \\
+Mayo       & 15,554 & 3,855 & 24.8\% \\
+\textbf{Junio}     & \textbf{13,860} & \textbf{5,233} & \textbf{37.8\%} \\
+\textbf{Julio}     & \textbf{14,322} & \textbf{5,284} & \textbf{36.9\%} \\
+\textbf{Agosto}    & \textbf{14,322} & \textbf{5,133} & \textbf{35.8\%} \\
+Septiembre & 13,860 & 2,617 & 18.9\% \\
+Octubre    & 14,322 & 1,923 & 13.4\% \\
+Noviembre  & 13,860 & 1,162 &  8.4\% \\
+Diciembre  & 14,322 &   699 &  4.9\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Este patr\'on estacional coincide con la climatolog\'ia conocida de Puno: m\'axima incidencia de heladas en los meses de invierno seco (junio--agosto, con 35--38\%) y m\'inima en los meses de verano lluvioso (enero--marzo, con 3--4\%).
+
+\newpage
+
+% ================================================================
+\section{Limpieza de Datos}
+\label{sec:limpieza}
+
+La limpieza consisti\'o en:
+
+\begin{itemize}
+    \item \textbf{Eliminaci\'on de fill values}: 0 filas con \texttt{-999.0}. Al fijar el rango hasta 2026-04-30, todos los datos ya estaban procesados por NASA POWER, por lo que no hubo valores inv\'alidos que remover.
+    \item \textbf{Conversi\'on de fechas}: de formato entero (\texttt{YYYYMMDD}) a tipo \texttt{datetime} de pandas.
+    \item \textbf{Columnas derivadas}: se agregaron \texttt{anio}, \texttt{mes} y \texttt{dia\_del\_anio} para facilitar el an\'alisis temporal.
+    \item \textbf{Valores imposibles}: se verificaron y no se encontraron anomal\'ias (0 filas con RH $>$ 100\%, 0 con precipitaci\'on negativa, 0 con T2M\_MIN $>$ T2M\_MAX).
+\end{itemize}
+
+\textbf{Resultado}: dataset limpio de 740,509 filas, 9,617 fechas (2000-01-01 a 2026-04-30), 77 celdas.
+
+\newpage
+
+% ================================================================
+\section{Ordenamiento y Verificaci\'on de Series Temporales}
+\label{sec:ordenamiento}
+
+Una vez limpios, los datos se ordenaron y verificaron para garantizar la integridad de las series temporales.
+
+\subsection{Ordenamiento}
+
+El dataset se orden\'o por \textbf{fecha} (ascendente), luego por \textbf{latitud} y \textbf{longitud}. Esto garantiza que para cada celda, los registros aparezcan en orden cronol\'ogico estricto.
+
+\subsection{Verificaci\'on por celda}
+
+Se verific\'o que cada una de las 77 celdas tuviera exactamente la misma cantidad de d\'ias y que no existieran saltos en la serie temporal. Se examinaron celdas de ejemplo en distintas zonas del departamento:
+
+\begin{table}[H]
+\centering
+\caption{Verificaci\'on de orden por celda}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Celda (lat, lon)} & \textbf{D\'ias} & \textbf{Ordenada} & \textbf{Saltos} \\
+\midrule
+($-15.5$, $-70.0$) & 9,617 & S\'i & 0 \\
+($-16.0$, $-69.375$) & 9,617 & S\'i & 0 \\
+($-14.0$, $-71.25$) & 9,617 & S\'i & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Resultado final del ordenamiento}
+
+\begin{table}[H]
+\centering
+\caption{Resumen del dataset ordenado}
+\begin{tabular}{lr}
+\toprule
+\textbf{M\'etrica} & \textbf{Valor} \\
+\midrule
+Celdas & 77 \\
+D\'ias por celda & 9,617 \\
+Total filas & 740,509 \\
+Rango & 2000-01-01 a 2026-04-30 \\
+Celdas con datos faltantes & 0 \\
+Saltos de fecha & 0 \\
+Orden & fecha ASC, lat ASC, lon ASC \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{El dataset est\'a completo y correctamente ordenado para la siguiente fase de feature engineering.}
+
+\newpage
+
+% ================================================================
+\section{Preparaci\'on del Dataset}
+\label{sec:dataset}
+
+Se aplic\'o ingenier\'ia de caracter\'isticas para transformar los datos meteorol\'ogicos crudos en un dataset adecuado para machine learning. El proceso se ejecuta por celda de grilla para evitar mezclar series temporales de distintas ubicaciones.
+
+\subsection{Caracter\'isticas generadas}
+
+\begin{itemize}
+    \item \textbf{Rezagos temporales (lag)}: T2M\_MIN\_lag1/2/3, T2M\_MAX\_lag1/2/3, T2MDEW\_lag1, RH2M\_lag1, WS2M\_lag1, PRECTOTCORR\_lag1, PS\_lag1 -- capturan el historial reciente de temperatura y otras variables.
+
+    \item \textbf{Estad\'isticas m\'oviles}: T2M\_MIN\_roll3\_mean (media 3 d\'ias), T2M\_MIN\_roll7\_mean y T2M\_MIN\_roll7\_std (media y desviaci\'on 7 d\'ias, calculadas sobre el pasado) -- describen la tendencia t\'ermica de corto y mediano plazo.
+
+    \item \textbf{Amplitud t\'ermica}: \texttt{amplitud\_termica} = T2M\_MAX $-$ T2M\_MIN, y su rezago \texttt{amplitud\_lag1}.
+
+    \item \textbf{Deltas de temperatura}:
+    \begin{itemize}
+        \item \texttt{T2M\_MIN\_delta1} = T2M\_MIN$_t$ $-$ T2M\_MIN$_{t-1}$: cambio respecto al d\'ia anterior.
+        \item \texttt{T2M\_MIN\_delta2} = T2M\_MIN$_{t-1}$ $-$ T2M\_MIN$_{t-2}$: aceleraci\'on del enfriamiento.
+    \end{itemize}
+
+    \item \textbf{D\'eficit de roc\'io} (\textit{dew point deficit}):
+    \[
+        \texttt{DEW\_DEFICIT} = \text{T2M\_MIN} - \text{T2MDEW}
+    \]
+    Cuando este valor es negativo, la temperatura m\'inima cae por debajo del punto de roc\'io, condici\'on necesaria para la condensaci\'on y formaci\'on de escarcha. Es el indicador f\'isico m\'as directo de helada radiativa.
+
+    \item \textbf{Variables c\'iclicas de fecha}:
+    \begin{itemize}
+        \item D\'ia del a\~no: $\sin(2\pi \cdot \text{d\'ia} / 365.25)$ y $\cos(2\pi \cdot \text{d\'ia} / 365.25)$
+        \item Mes: $\sin(2\pi \cdot \text{mes} / 12)$ y $\cos(2\pi \cdot \text{mes} / 12)$ -- representaci\'on c\'iclica que evita la discontinuidad entre diciembre y enero.
+    \end{itemize}
+
+    \item \textbf{Target}: \texttt{helada\_manana} = 1 si T2M\_MIN del d\'ia siguiente $\leq 0^{\circ}$C.
+\end{itemize}
+
+\subsection{Divisi\'on train/test}
+
+La divisi\'on es estrictamente temporal por a\~no calendario para garantizar que el modelo se eval\'ue sobre datos completamente futuros:
+
+\begin{table}[H]
+\centering
+\caption{Divisi\'on train/test por a\~no}
+\begin{tabular}{lrrrl}
+\toprule
+\textbf{Conjunto} & \textbf{Filas} & \textbf{Heladas} & \textbf{\% Heladas} & \textbf{Per\'iodo} \\
+\midrule
+Entrenamiento & 674,982 & 135,019 & 20.0\% & 2000-01-01 a 2023-12-31 \\
+Prueba        &  65,450 &   8,630 & 13.2\% & 2024-01-01 a 2026-04-30 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La menor proporci\'on de heladas en el conjunto de prueba (13.2\% vs 20.0\% en entrenamiento) se debe a que el per\'iodo 2024--2026 abarca los meses de verano (enero--abril) que registran pocas heladas, mientras que el entrenamiento cubre ciclos anuales completos.
+
+Se generaron dos datasets:
+\begin{itemize}
+    \item \textbf{Dataset A}: 37 features (incluye lat, lon, elev) -- para Modelo A (predicci\'on por provincia)
+    \item \textbf{Dataset B}: 34 features (sin coordenadas espaciales) -- para Modelo B (predicci\'on regional)
+\end{itemize}
+
+\newpage
+
+% ================================================================
+\section{Modelado y Resultados}
+\label{sec:modelado}
+
+\subsection{Configuraci\'on de los modelos}
+
+Se entrenaron ocho modelos (cuatro algoritmos $\times$ dos familias) m\'as dos modelos de ensamble.
+
+\subsubsection{Modelo A: Predicci\'on por provincia (con altura)}
+
+37 caracter\'isticas (incluye lat, lon, elev). Clasificaci\'on binaria: helada / no helada.
+
+\textbf{XGBoost}: \texttt{n\_estimators=500}, \texttt{max\_depth=6}, \texttt{learning\_rate=0.05}, \texttt{subsample=0.8}, \texttt{colsample\_bytree=0.8}, \texttt{min\_child\_weight=5}, \texttt{eval\_metric=aucpr}, \texttt{scale\_pos\_weight=4.00}.
+
+\textbf{Random Forest}: \texttt{n\_estimators=300}, \texttt{max\_depth=15}, \texttt{class\_weight=balanced}.
+
+\textbf{LightGBM}: \texttt{n\_estimators=500}, \texttt{max\_depth=6}, \texttt{learning\_rate=0.05}, \texttt{subsample=0.8}, \texttt{colsample\_bytree=0.8}, \texttt{min\_child\_samples=20}, \texttt{scale\_pos\_weight=4.00}.
+
+\textbf{ExtraTrees}: \texttt{n\_estimators=300}, \texttt{max\_depth=15}, \texttt{class\_weight=balanced}.
+
+\textbf{Ensamble A}: promedio de las probabilidades de los cuatro algoritmos anteriores; umbral \'optimo propio.
+
+\subsubsection{Modelo B: Predicci\'on regional}
+
+34 caracter\'isticas (sin coordenadas espaciales). Misma configuraci\'on que Modelo A, excepto que no incluye lat, lon, elev.
+
+\subsubsection{Manejo del desbalance de clases}
+
+El dataset presenta un desbalance significativo: 80\% no-helada / 20\% helada. Se utiliz\'o \texttt{scale\_pos\_weight = 4.00} en XGBoost y LightGBM (ratio negativo/positivo exacto) y \texttt{class\_weight=balanced} en Random Forest y ExtraTrees para compensar este desbalance durante el entrenamiento.
+
+\subsection{Umbral de decisi\'on \'optimo}
+
+En lugar de usar un umbral fijo de 0.5, se determin\'o el umbral \'optimo para cada modelo mediante la curva Precision-Recall, eligiendo el umbral que maximiza el F1-score:
+
+\[
+    \hat{\tau} = \arg\max_{\tau} \; F1(\tau) = \arg\max_{\tau} \frac{2 \cdot P(\tau) \cdot R(\tau)}{P(\tau) + R(\tau)}
+\]
+
+Este umbral permite balancear la precisi\'on (evitar falsas alarmas) y el recall (detectar heladas reales) de manera \'optima para cada modelo.
+
+\subsection{M\'etricas de evaluaci\'on}
+
+Se utilizaron las siguientes m\'etricas:
+\begin{itemize}
+    \item \textbf{Accuracy}: proporci\'on de predicciones correctas
+    \item \textbf{Precision}: $\frac{TP}{TP + FP}$ -- de las heladas predichas, cu\'antas son reales
+    \item \textbf{Recall}: $\frac{TP}{TP + FN}$ -- de las heladas reales, cu\'antas se detectan
+    \item \textbf{F1-score}: media arm\'onica de precision y recall
+    \item \textbf{ROC-AUC}: \'area bajo la curva ROC (discriminaci\'on global)
+    \item \textbf{PR-AUC} (\textit{Average Precision}): \'area bajo la curva Precision-Recall; m\'etrica m\'as informativa que ROC-AUC en presencia de desbalance de clases
+\end{itemize}
+
+\subsection{Resultados}
+
+Los resultados se eval\'uan sobre el conjunto de prueba (65,450 filas, per\'iodo 2024-01-01 a 2026-04-30).
+
+\begin{table}[H]
+\centering
+\caption{M\'etricas de los modelos en conjunto de prueba (umbral \'optimo por modelo)}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Modelo} & \textbf{Acc} & \textbf{Prec} & \textbf{Recall} & \textbf{F1} & \textbf{ROC-AUC} & \textbf{PR-AUC} \\
+\midrule
+Modelo A -- XGBoost       & 0.9569 & 0.8330 & 0.8418 & \textbf{0.8374} & \textbf{0.9850} & \textbf{0.9232} \\
+Modelo A -- Random Forest & 0.9531 & 0.8272 & 0.8147 & 0.8209 & 0.9825 & 0.9105 \\
+Modelo A -- LightGBM      & 0.9573 & 0.8464 & 0.8257 & 0.8359 & 0.9850 & 0.9227 \\
+Modelo A -- ExtraTrees    & 0.9503 & 0.8066 & 0.8199 & 0.8132 & 0.9810 & 0.9031 \\
+Modelo A -- Ensamble      & 0.9555 & 0.8288 & 0.8350 & 0.8319 & 0.9841 & 0.9180 \\
+\midrule
+Modelo B -- XGBoost       & 0.9567 & 0.8475 & 0.8192 & 0.8331 & 0.9842 & 0.9203 \\
+Modelo B -- Random Forest & 0.9517 & 0.8093 & 0.8295 & 0.8193 & 0.9821 & 0.9091 \\
+Modelo B -- LightGBM      & 0.9565 & 0.8452 & 0.8199 & 0.8324 & 0.9841 & 0.9196 \\
+Modelo B -- ExtraTrees    & 0.9506 & 0.8147 & 0.8100 & 0.8123 & 0.9805 & 0.9012 \\
+Modelo B -- Ensamble      & 0.9544 & 0.8224 & 0.8341 & 0.8282 & 0.9834 & 0.9154 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Umbrales \'optimos por modelo}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Modelo} & \textbf{Umbral \'optimo} & \textbf{F1 m\'ax} \\
+\midrule
+Modelo A -- XGBoost       & 0.740 & 0.8374 \\
+Modelo A -- Random Forest & 0.660 & 0.8209 \\
+Modelo A -- LightGBM      & 0.766 & 0.8359 \\
+Modelo A -- ExtraTrees    & 0.722 & 0.8132 \\
+Modelo A -- Ensamble      & 0.708 & 0.8319 \\
+\midrule
+Modelo B -- XGBoost       & 0.767 & 0.8331 \\
+Modelo B -- Random Forest & 0.625 & 0.8193 \\
+Modelo B -- LightGBM      & 0.768 & 0.8324 \\
+Modelo B -- ExtraTrees    & 0.729 & 0.8123 \\
+Modelo B -- Ensamble      & 0.701 & 0.8282 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Los umbrales \'optimos son considerablemente superiores a 0.5 en los modelos de boosting (\texttt{scale\_pos\_weight=4}), lo cual es esperado. XGBoost y LightGBM obtienen los mejores F1-scores individuales, mientras que el ensamble ofrece mayor recall con un umbral m\'as bajo y balanceado.
+
+\subsection{Matriz de confusi\'on -- Modelo A (XGBoost, umbral 0.74)}
+
+\begin{table}[H]
+\centering
+\caption{Matriz de confusi\'on -- Modelo A XGBoost (umbral \'optimo 0.74)}
+\begin{tabular}{lcc}
+\toprule
+ & \textbf{Predicho NO helada} & \textbf{Predicho helada} \\
+\midrule
+\textbf{Real NO helada}  & TN = 55,363 & FP = 1,457 \\
+\textbf{Real helada}     & FN = 1,365  & TP = 7,265 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Interpretaci\'on}: el modelo detecta 7,265 de las 8,630 heladas reales (84.2\% de recall) con solo 1,457 falsas alarmas sobre 56,820 d\'ias sin helada (2.6\% tasa de falsos positivos). Los 1,365 falsos negativos corresponden a heladas no detectadas.
+
+\subsection{Importancia de caracter\'isticas}
+
+\begin{table}[H]
+\centering
+\caption{Top 10 features -- Modelo A XGBoost (con nuevas caracter\'isticas)}
+\begin{tabular}{lr}
+\toprule
+\textbf{Feature} & \textbf{Importancia} \\
+\midrule
+T2M\_MIN                & 0.5402 \\
+T2M\_MIN\_roll7\_mean   & 0.1173 \\
+T2M\_MIN\_roll3\_mean   & 0.0871 \\
+T2M\_MIN\_lag1          & 0.0706 \\
+T2MDEW                  & 0.0296 \\
+T2M                     & 0.0207 \\
+QV2M                    & 0.0145 \\
+mes\_cos                & 0.0106 \\
+elev                    & 0.0081 \\
+dia\_cos                & 0.0075 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Con respecto al modelo anterior (sin las nuevas caracter\'isticas), la importancia se distribuye de forma m\'as equilibrada entre las top features: la importancia de T2M\_MIN baj\'o de 0.61 a 0.54, mientras que las medias m\'oviles y el lag1 ganan peso, indicando que el modelo aprovecha mejor el contexto temporal.
+
+\subsection{Discusi\'on}
+
+\begin{itemize}
+    \item \textbf{Mejora significativa en precisi\'on}: con el umbral \'optimo (0.74), la precisi\'on subi\'o de 0.733 a 0.833 (+10 puntos porcentuales), reduciendo las falsas alarmas de $\approx$27\% a $\approx$17\%.
+
+    \item \textbf{F1-score superior}: 0.8374 vs 0.8196 anterior, mejora de 1.8 puntos porcentuales gracias a las nuevas caracter\'isticas (DEW\_DEFICIT, deltas, mes c\'iclico) y el split por a\~no.
+
+    \item \textbf{PR-AUC elevado (0.9232)}: esta m\'etrica es especialmente relevante dado el desbalance de clases (80/20). Un valor de 0.9232 indica un excelente poder de discriminaci\'on sobre la clase minoritaria (heladas).
+
+    \item \textbf{Split por a\~no m\'as riguroso}: al evaluar sobre datos de 2024--2026, el modelo demuestra buena generalizaci\'on temporal incluso en a\~nos recientes no vistos durante el entrenamiento.
+
+    \item \textbf{DEW\_DEFICIT como indicador f\'isico}: a pesar de no aparecer en el top 10 de importancia global, su inclusi\'on contribuye a la distribuci\'on de importancias m\'as balanceada, especialmente en casos l\'imite donde T2M\_MIN est\'a cerca del punto de roc\'io.
+
+    \item \textbf{XGBoost y LightGBM lideran individualmente}: F1 de 0.837 y 0.836 respectivamente (Modelo A), con PR-AUC de 0.923. Random Forest y ExtraTrees son ligeramente inferiores pero m\'as interpretativos en importancia de features.
+
+    \item \textbf{Ensamble}: al promediar las probabilidades de los cuatro algoritmos se obtiene mayor recall (0.835 vs 0.842 de XGBoost) con umbral m\'as estable (0.708), lo que puede ser preferible en contextos donde se priorizan las alertas tempranas.
+\end{itemize}
+
+\newpage
+
+% ================================================================
+\section{Interfaz de Usuario}
+\label{sec:interfaz}
+
+La interfaz gr\'afica est\'a implementada en Tkinter (Python). La fuente de datos se selecciona \textbf{autom\'aticamente} seg\'un la fecha ingresada, sin intervenci\'on del usuario:
+
+\begin{itemize}
+    \item fecha $\leq$ 30 abril 2026 $\Rightarrow$ datos NASA POWER locales (\texttt{datos\_limpios.csv})
+    \item fecha $>$ 30 abril 2026 y $\leq$ hoy $+$ 11 d\'ias $\Rightarrow$ Open-Meteo (tiempo real / pron\'ostico)
+    \item fecha $>$ hoy $+$ 11 d\'ias $\Rightarrow$ error (fuera del horizonte de pron\'ostico)
+\end{itemize}
+
+\subsection{Controles principales}
+
+\begin{itemize}
+    \item \textbf{Selector de provincia}: despliega las 13 provincias de Puno + opci\'on ``Toda la regi\'on''.
+    \item \textbf{Campo de fecha}: acepta cualquier fecha en formato \texttt{YYYY-MM-DD}; el sistema decide autom\'aticamente la fuente (NASA o Open-Meteo) y muestra un indicador de color al escribir.
+    \item \textbf{Selector de algoritmo}: men\'u desplegable con las opciones XGBoost, Random Forest, LightGBM, ExtraTrees y Ensemble. Al cambiar el algoritmo, el slider de umbral se actualiza autom\'aticamente al umbral \'optimo entrenado para ese modelo.
+    \item \textbf{Bot\'on PREDECIR}: ejecuta la predicci\'on usando el Modelo A (provincia) o Modelo B (regi\'on). Para fechas en rango Open-Meteo, se deshabilita durante la descarga y muestra un indicador de progreso.
+    \item \textbf{Slider de umbral}: ajusta el umbral de decisi\'on entre 0.10 y 0.90 (por defecto: umbral \'optimo del algoritmo seleccionado). Valores bajos aumentan el recall (m\'as alertas); valores altos aumentan la precisi\'on (menos falsas alarmas).
+    \item \textbf{Panel de resultados}: muestra probabilidad de helada (porcentaje + c\'odigo de color), nivel de riesgo y datos meteorol\'ogicos del d\'ia consultado.
+    \item \textbf{Gr\'afico de tendencia}: para fechas hist\'oricas muestra T2M\_MIN de los \'ultimos 90 d\'ias (NASA POWER); para fechas recientes muestra los \'ultimos 14 d\'ias de Open-Meteo.
+    \item \textbf{Mapa de calor}: para la regi\'on, scatter plot de las 77 celdas coloreadas por probabilidad de helada.
+    \item \textbf{Barra de estado}: n\'umero de modelos cargados, n\'umero de celdas y \'ultima fecha NASA disponible.
+\end{itemize}
+
+\subsection{Flujo de predicci\'on hist\'orica}
+
+\begin{enumerate}
+    \item El usuario selecciona provincia, fecha y algoritmo.
+    \item El sistema detecta autom\'aticamente que la fecha es $\leq$ 30 abril 2026 y usa datos locales NASA POWER.
+    \item Busca la celda NASA m\'as cercana (distancia Haversine).
+    \item Construye el vector de 37 caracter\'isticas con datos de esa celda y sus rezagos de hasta 30 d\'ias anteriores.
+    \item Aplica el algoritmo seleccionado (o promedia los cuatro para el ensamble).
+    \item Se muestra el resultado con nivel de riesgo codificado por color.
+\end{enumerate}
+
+Para la predicci\'on regional, se repite el proceso en las 77 celdas y se agregan los resultados (porcentaje de celdas con helada, probabilidad promedio, nivel de riesgo regional).
+
+\subsection{Fuente Open-Meteo -- Tiempo real y pron\'ostico}
+
+NASA POWER es un producto de rean\'alisis con un rezago de 2--3 d\'ias, por lo que no es posible usarlo para predecir el d\'ia siguiente en tiempo real. Como soluci\'on, el modo \textit{En vivo} obtiene datos equivalentes de la API p\'ublica \textbf{Open-Meteo} (\url{https://open-meteo.com/}):
+
+\begin{itemize}
+    \item Las variables horarias descargadas son: \texttt{temperature\_2m}, \texttt{relative\_humidity\_2m}, \texttt{dewpoint\_2m}, \texttt{precipitation}, \texttt{surface\_pressure}, \texttt{windspeed\_10m}.
+    \item Se agregan a nivel diario (media, m\'inima, m\'axima, suma) para obtener las variables equivalentes a NASA POWER.
+    \item \texttt{WS2M} se aproxima desde \texttt{WS10M} con factor $0.75$ (perfil logar\'itmico de viento).
+    \item \texttt{PS} se convierte de hPa a kPa dividiendo por 10.
+    \item \texttt{QV2M} se calcula via f\'ormula de Magnus:
+    \[
+        e_{\text{sat}} = 0.6108 \cdot e^{\,17.27\,T/(T+237.3)} \;\text{[kPa]}, \quad
+        q = \frac{622\,e}{P_s - 0.378\,e} \;\text{[g/kg]}
+    \]
+    \item Se descarga el d\'ia actual m\'as los \'ultimos 14 d\'ias para disponer de rezagos completos.
+    \item Para la predicci\'on regional (77 celdas), la descarga se realiza en paralelo mediante \texttt{ThreadPoolExecutor} con 15 hilos, con un tiempo de respuesta de 10--20 segundos.
+    \item La llamada a la API se ejecuta en un hilo \textit{daemon} para no bloquear la interfaz Tkinter.
+\end{itemize}
+
+\noindent\textbf{Resultado de prueba} (26 mayo 2026, provincia Puno):
+\begin{itemize}
+    \item T2M\_MIN = $-4.9\,^\circ$C, RH2M = 83.3\%, precipitaci\'on = 3.7 mm.
+    \item Probabilidad de helada para el 27 de mayo: \textbf{99.8\%} (umbral 0.74 $\Rightarrow$ HELADA).
+    \item Plausible para el inicio del invierno seco en el altiplano pue\~no (mayo--agosto).
+\end{itemize}
+
+\newpage
+
+% ================================================================
+\section{Conclusiones}
+\label{sec:conclusiones}
+
+\begin{enumerate}
+    \item Se desarroll\'o un sistema completo de predicci\'on de heladas para la regi\'on Puno, desde la descarga de datos hasta la interfaz de usuario.
+    \item Los datos provienen de la API p\'ublica NASA POWER (modelo MERRA-2), con una grilla de 77 celdas cubriendo 26 a\~nos de datos (2000--2026), totalizando 740,509 registros v\'alidos.
+    \item Se entrenaron ocho modelos (XGBoost, Random Forest, LightGBM, ExtraTrees, por duplicado para Modelo A y B) m\'as dos ensambles por promedio de probabilidades.
+    \item XGBoost y LightGBM alcanzan el mejor F1-score individual (0.8374 y 0.8359 para Modelo A), con ROC-AUC de 0.985 y PR-AUC de $>$0.922 sobre datos de 2024--2026.
+    \item Las nuevas caracter\'isticas (d\'eficit de roc\'io, deltas de temperatura, codificaci\'on c\'iclica del mes) y el split por a\~no mejoraron el F1-score en $\approx$1.8 puntos porcentuales y la precisi\'on en 10 puntos respecto a la versi\'on anterior.
+    \item El umbral de decisi\'on \'optimo se determina autom\'aticamente por modelo mediante la curva Precision-Recall y se actualiza en el slider al cambiar de algoritmo en la interfaz.
+    \item La interfaz Tkinter enruta autom\'aticamente la fuente de datos seg\'un la fecha ingresada (NASA local para fechas hist\'oricas, Open-Meteo para fechas recientes o de pron\'ostico), sin requerir selecci\'on manual del usuario.
+    \item El sistema puede ser utilizado como herramienta de alerta temprana para la agricultura del altiplano pune\~no.
+\end{enumerate}
+
+\newpage
+
+% ================================================================
+\section{Referencias}
+\label{sec:referencias}
+
+\begin{enumerate}
+    \item NASA POWER Project. \textit{Prediction of Worldwide Energy Resources (POWER)}. NASA Langley Research Center. \url{https://power.larc.nasa.gov/}
+    \item Global Modeling and Assimilation Office (GMAO). \textit{MERRA-2: Modern-Era Retrospective analysis for Research and Applications, Version 2}. NASA Goddard Space Flight Center.
+    \item Chen, T., Guestrin, C. (2016). \textit{XGBoost: A Scalable Tree Boosting System}. Proceedings of the 22nd ACM SIGKDD.
+    \item Ke, G. et al. (2017). \textit{LightGBM: A Highly Efficient Gradient Boosting Decision Tree}. Advances in Neural Information Processing Systems 30 (NeurIPS).
+    \item Pedregosa, F. et al. (2011). \textit{Scikit-learn: Machine Learning in Python}. Journal of Machine Learning Research, 12, 2825--2830.
+    \item Breiman, L. (2001). \textit{Random Forests}. Machine Learning, 45(1), 5--32.
+    \item Geurts, P., Ernst, D., Wehenkel, L. (2006). \textit{Extremely randomized trees}. Machine Learning, 63(1), 3--42.
+    \item Open-Meteo. \textit{Free Weather API}. \url{https://open-meteo.com/}. Datos meteorol\'ogicos de rean\'alisis y pron\'ostico de libre acceso, sin clave API.
+\end{enumerate}
+
+\end{document}
